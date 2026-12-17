@@ -80,50 +80,97 @@ go
 -- Reports on the status of the schema change and schema validation features.
 --     EXEC [SchemaChange].[p_StatusReport];
 create or ALTER proc [SchemaChange].[p_StatusReport] as
-	select top 0 db_id() as database_id, is_disabled into #triggers from sys.triggers;
+	-- Create the transmission temp table.
+	select top 0 DB_ID() as DatabaseID, *
+	into #transmission
+	from sys.triggers
+	cross apply sys.dm_sql_referenced_entities([name], 'DATABASE_DDL_TRIGGER');
 
-	insert into #triggers exec sp_msforeachdb N'use ?; 
-		select db_id(), is_disabled
+	-- Insert transmission data.
+	insert #transmission
+	exec sp_MSforeachdb 'use ?; 
+		select DB_ID(), *
 		from sys.triggers
-		where name = ''t_SchemaChange'' and parent_class_desc = ''DATABASE'';';
+		cross apply sys.dm_sql_referenced_entities([name], ''DATABASE_DDL_TRIGGER'');';
 
-	select top 0 db_id() as database_id into #procedures from sys.procedures;
+	-- ========================================================================
 
-	insert into #procedures 
-	exec sp_msforeachdb N'use ?; 
-		select db_id()
-		from sys.procedures
-		where name = ''p_SaveSchemaChange''
-			and OBJECT_SCHEMA_NAME(object_id) = ''SchemaChange'';';
+	-- Create objects temp table.
+	create table #objects (DatabaseID int, ObjectName sysname, TypeDesc sysname);
 
-	select top 0 DB_ID() as database_id, [rows] into #partitions from sys.partitions;
+	-- Insert procs, tables and such.
+	insert #objects
+	exec sp_MSforeachdb 'use ?; 
+		select db_id(), CONCAT_WS(''.'', SCHEMA_NAME(schema_id), name), type_desc
+		from sys.objects
+		where OBJECT_SCHEMA_NAME(object_id) in (''SchemaValidation'', ''SchemaChange'')
+			and parent_object_id = 0;';
 
-	insert #partitions
+	-- ========================================================================
+
+	-- Create a table variable for database types.
+	declare @DatabaseTypes table (ObjectName sysname unique, TypeDesc sysname, DatabaseType sysname);
+
+	-- These objects determine the type of database.
+	insert @DatabaseTypes values
+		('SchemaChange.Object', 'USER_TABLE', 'Storage'),
+		('SchemaChange.User', 'USER_TABLE', 'Storage'),
+		('SchemaChange.Event', 'USER_TABLE', 'Storage'),
+		('SchemaChange.v_SchemaChange', 'VIEW', 'Storage'),
+		('SchemaChange.p_Save', 'SQL_STORED_PROCEDURE', 'Storage'),
+		('SchemaChange.p_StatusReport', 'SQL_STORED_PROCEDURE', 'Storage'),
+		('SchemaValidation.Rule', 'USER_TABLE', 'Validation'),
+		('SchemaValidation.f_StatusID', 'SQL_SCALAR_FUNCTION', 'Validation'),
+		('SchemaValidation.p_SetExpectedResultsToLatest', 'SQL_STORED_PROCEDURE', 'Validation'),
+		('SchemaValidation.p_SetRule', 'SQL_STORED_PROCEDURE', 'Validation'),
+		('SchemaValidation.p_ValidateRule', 'SQL_STORED_PROCEDURE', 'Validation'),
+		('SchemaValidation.p_ValidateSchema', 'SQL_STORED_PROCEDURE', 'Validation'),
+		('SchemaValidation.p_GetTableFromXML', 'SQL_STORED_PROCEDURE', 'Validation'),
+		('SchemaValidation.p_GetResults', 'SQL_STORED_PROCEDURE', 'Validation');
+
+	-- ========================================================================
+
+	-- Create rules table.
+	create table #rules (DatabaseID int, RuleCount int);
+
+	-- Insert the the number of rules per database.
+	insert #rules
 	exec sp_MSforeachdb 'use ?; 
 		select DB_ID(), rows 
 		from sys.partitions 
 		where object_id = OBJECT_ID(''SchemaValidation.Rule'') and index_id = 1;';
 
-	declare @StorageCount int = (select count(*) from #procedures);
 
-	select d.name as [Database_Name], 
-		case t.is_disabled
-			when 0 then 'Active'
-			when 1 then 'Deactivated'
-			else 'Not Installed'
-			end as Transmits,
-		case
-			when s.database_id is null then ''
-			when @StorageCount = 1 then 'Single'
-			else 'Multiple'
-			end as Storage,
-		isnull(cast(r.[rows] as varchar(50)), '') as Validation_Rule_Count
+	-- ========================================================================
+
+	with 
+		DatabaseTypes as (
+			select distinct 
+				o.DatabaseID, 
+				ISNULL(t.DatabaseType, 'Invalid') as DatabaseType
+			from #objects o
+			left join @DatabaseTypes t on o.ObjectName = t.ObjectName and o.TypeDesc = t.TypeDesc
+		), 
+		TypeList as (
+			select DatabaseID
+				, STRING_AGG(DatabaseType, ', ') within group (order by DatabaseType) as DatabaseType
+			from DatabaseTypes
+			group by DatabaseID
+		)
+	select d.[name] as DatabaseName
+		, IIF(d.owner_sid = 0x01, 1, 0) as IsSystemDB
+		, d.[compatibility_level] as Compatibility
+		, isnull(l.DatabaseType, '') as DatabaseType
+		, isnull(p.RuleCount, 0) as RuleCount
+		, CHOOSE(ISNULL(e.is_disabled + 1, 3), 'Active', 'Disabled', 'Not Installed') as TransmissionStatus
+		, isnull(e.[name], '') as DatabaseTrigger
+		, isnull(e.referenced_database_name, '') as StorageDatabaseName
+		, CONCAT_WS('.', e.referenced_schema_name, e.referenced_entity_name) as StorageProc
 	from sys.databases d
-	left join #triggers t on t.database_id = d.database_id 
-	left join #procedures s on s.database_id = d.database_id 
-	left join #partitions r on r.database_id = d.database_id
-	where d.owner_sid <> 0x01
-	order by d.name;
+	left join TypeList l on d.database_id = l.DatabaseID
+	left join #rules p on d.database_id = p.DatabaseID
+	left join #transmission e on d.database_id = e.DatabaseID
+	order by IsSystemDB, d.[name];
 go
 
 -- ----------------------------------------------------------------------------

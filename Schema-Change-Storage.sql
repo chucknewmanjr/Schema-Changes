@@ -11,9 +11,9 @@
 	disable trigger [t_SchemaChange] on database;
 	-- enable trigger [t_SchemaChange] on database;
 	drop trigger if exists [t_SchemaChange] on database;
-	drop view if exists [SchemaChange].[v_SchemaChange];
 	drop proc if exists [SchemaChange].[p_Save];
 	drop proc if exists [SchemaChange].[p_StatusReport];
+	drop view if exists [SchemaChange].[v_SchemaChange];
 	-- DANGER: do not drop the SchemaChange tables. Loss of data!
 */
 
@@ -59,67 +59,67 @@ go
 
 -- ----------------------------------------------------------------------------
 -- SELECT TOP 5 * FROM [SchemaChange].[v_SchemaChange] ORDER BY 1 DESC
-create or alter view [SchemaChange].[v_SchemaChange] as
+CREATE OR ALTER VIEW [SchemaChange].[v_SchemaChange] AS
 	SELECT
 		e.EventID,
 		e.PostTime,
 		u.LoginName,
 		u.UserName,
-		tet.[type_name] as TriggerEventTypeName,
+		tet.[TYPE_NAME] AS TriggerEventTypeName,
 		o.DatabaseName,
 		o.ObjectName,
 		e.CommandText,
 		e.AlterTableActionList
 	FROM [SchemaChange].[Event] e
-	join sys.trigger_event_types tet on e.TriggerEventType = tet.[type]
-	join [SchemaChange].[User] u on e.UserID = u.UserID
-	join [SchemaChange].[Object] o on e.ObjectID = o.ObjectID;
-go
+	JOIN sys.trigger_event_types tet ON e.TriggerEventType = tet.[type]
+	JOIN [SchemaChange].[USER] u ON e.UserID = u.UserID
+	JOIN [SchemaChange].[Object] o ON e.ObjectID = o.ObjectID;
+GO
 
 -- ----------------------------------------------------------------------------
 -- Reports on the status of the schema change and schema validation features.
 --     EXEC [SchemaChange].[p_StatusReport];
-create or ALTER proc [SchemaChange].[p_StatusReport] as
-	-- Create the transmission temp table.
-	select top 0 DB_ID() as DatabaseID, *
-	into #transmission
-	from sys.triggers
-	cross apply sys.dm_sql_referenced_entities([name], 'DATABASE_DDL_TRIGGER');
+CREATE OR ALTER PROC [SchemaChange].[p_StatusReport] AS
+	-- CREATE the transmission temp TABLE.
+	SELECT TOP 0 DB_ID() AS DatabaseID, *
+	INTO #transmission
+	FROM sys.triggers
+	CROSS apply sys.dm_sql_referenced_entities([name], 'DATABASE_DDL_TRIGGER');
 
 	-- Insert transmission data.
-	insert #transmission
-	exec sp_MSforeachdb 'use ?; 
-		select DB_ID(), *
-		from sys.triggers
-		cross apply sys.dm_sql_referenced_entities([name], ''DATABASE_DDL_TRIGGER'');';
+	INSERT #transmission
+	EXEC sp_MSforeachdb 'USE ?; 
+		SELECT DB_ID(), *
+		FROM sys.triggers
+		CROSS apply sys.dm_sql_referenced_entities([name], ''DATABASE_DDL_TRIGGER'');';
 
 	-- ========================================================================
 
 	-- Create objects temp table.
-	create table #objects (DatabaseID int, ObjectName sysname, TypeDesc sysname);
+	CREATE TABLE #objects (DatabaseID INT, ObjectName sysname, TypeDesc sysname);
 
 	-- Insert procs, tables and such.
-	insert #objects
-	exec sp_MSforeachdb 'use ?; 
-		select db_id(), CONCAT_WS(''.'', SCHEMA_NAME(schema_id), name), type_desc
-		from sys.objects
-		where OBJECT_SCHEMA_NAME(object_id) in (''SchemaValidation'', ''SchemaChange'')
-			and parent_object_id = 0;';
+	INSERT #objects
+	EXEC sp_MSforeachdb 'USE ?; 
+		SELECT DB_ID(), CONCAT_WS(''.'', SCHEMA_NAME(SCHEMA_ID), name), type_desc
+		FROM sys.objects
+		WHERE OBJECT_SCHEMA_NAME(OBJECT_ID) IN (''SchemaValidation'', ''SchemaChange'')
+			AND parent_object_id = 0;';
 
 	-- ========================================================================
 
 	-- Create a table variable for database types.
-	declare @DatabaseTypes table (ObjectName sysname unique, TypeDesc sysname, DatabaseType sysname);
+	DECLARE @DatabaseTypes TABLE (ObjectName sysname UNIQUE, TypeDesc sysname, DatabaseType sysname);
 
-	-- These objects determine the type of database.
-	insert @DatabaseTypes values
+	-- These objects determine the type OF DATABASE.
+	INSERT @DatabaseTypes VALUES
 		('SchemaChange.Object', 'USER_TABLE', 'Storage'),
-		('SchemaChange.User', 'USER_TABLE', 'Storage'),
+		('SchemaChange.USER', 'USER_TABLE', 'Storage'),
 		('SchemaChange.Event', 'USER_TABLE', 'Storage'),
 		('SchemaChange.v_SchemaChange', 'VIEW', 'Storage'),
 		('SchemaChange.p_Save', 'SQL_STORED_PROCEDURE', 'Storage'),
 		('SchemaChange.p_StatusReport', 'SQL_STORED_PROCEDURE', 'Storage'),
-		('SchemaValidation.Rule', 'USER_TABLE', 'Validation'),
+		('SchemaValidation.RULE', 'USER_TABLE', 'Validation'),
 		('SchemaValidation.f_StatusID', 'SQL_SCALAR_FUNCTION', 'Validation'),
 		('SchemaValidation.p_SetExpectedResultsToLatest', 'SQL_STORED_PROCEDURE', 'Validation'),
 		('SchemaValidation.p_SetRule', 'SQL_STORED_PROCEDURE', 'Validation'),
@@ -131,59 +131,59 @@ create or ALTER proc [SchemaChange].[p_StatusReport] as
 	-- ========================================================================
 
 	-- Create rules table.
-	create table #rules (DatabaseID int, RuleCount int);
+	CREATE TABLE #rules (DatabaseID INT, RuleCount INT);
 
 	-- Insert the the number of rules per database.
-	insert #rules
-	exec sp_MSforeachdb 'use ?; 
-		select DB_ID(), rows 
-		from sys.partitions 
-		where object_id = OBJECT_ID(''SchemaValidation.Rule'') and index_id = 1;';
+	INSERT #rules
+	EXEC sp_MSforeachdb 'USE ?; 
+		SELECT DB_ID(), ROWS 
+		FROM sys.partitions 
+		WHERE OBJECT_ID = OBJECT_ID(''SchemaValidation.RULE'') AND index_id = 1;';
 
 
 	-- ========================================================================
 
-	with 
-		DatabaseTypes as (
-			select distinct 
+	WITH 
+		DatabaseTypes AS (
+			SELECT DISTINCT 
 				o.DatabaseID, 
-				ISNULL(t.DatabaseType, 'Invalid') as DatabaseType
-			from #objects o
-			left join @DatabaseTypes t on o.ObjectName = t.ObjectName and o.TypeDesc = t.TypeDesc
+				ISNULL(t.DatabaseType, 'Invalid') AS DatabaseType
+			FROM #objects o
+			LEFT JOIN @DatabaseTypes t ON o.ObjectName = t.ObjectName AND o.TypeDesc = t.TypeDesc
 		), 
-		TypeList as (
-			select DatabaseID
-				, STRING_AGG(DatabaseType, ', ') within group (order by DatabaseType) as DatabaseType
-			from DatabaseTypes
-			group by DatabaseID
+		TypeList AS (
+			SELECT DatabaseID
+				, STRING_AGG(DatabaseType, ', ') WITHIN GROUP (ORDER BY DatabaseType) AS DatabaseType
+			FROM DatabaseTypes
+			GROUP BY DatabaseID
 		)
-	select d.[name] as DatabaseName
-		, IIF(d.owner_sid = 0x01, 1, 0) as IsSystemDB
-		, d.[compatibility_level] as Compatibility
-		, isnull(l.DatabaseType, '') as DatabaseType
-		, isnull(p.RuleCount, 0) as RuleCount
-		, CHOOSE(ISNULL(e.is_disabled + 1, 3), 'Active', 'Disabled', 'Not Installed') as TransmissionStatus
-		, isnull(e.[name], '') as DatabaseTrigger
-		, isnull(e.referenced_database_name, '') as StorageDatabaseName
-		, CONCAT_WS('.', e.referenced_schema_name, e.referenced_entity_name) as StorageProc
-	from sys.databases d
-	left join TypeList l on d.database_id = l.DatabaseID
-	left join #rules p on d.database_id = p.DatabaseID
-	left join #transmission e on d.database_id = e.DatabaseID
-	order by IsSystemDB, d.[name];
-go
+	SELECT d.[name] AS DatabaseName
+		, IIF(d.owner_sid = 0x01, 1, 0) AS IsSystemDB
+		, d.[compatibility_level] AS Compatibility
+		, ISNULL(l.DatabaseType, '') AS DatabaseType
+		, ISNULL(p.RuleCount, 0) AS RuleCount
+		, CHOOSE(ISNULL(e.is_disabled + 1, 3), 'Active', 'Disabled', 'NOT Installed') AS TransmissionStatus
+		, ISNULL(e.[name], '') AS DatabaseTrigger
+		, ISNULL(e.referenced_database_name, '') AS StorageDatabaseName
+		, CONCAT_WS('.', e.referenced_schema_name, e.referenced_entity_name) AS StorageProc
+	FROM sys.databases d
+	LEFT JOIN TypeList l ON d.database_id = l.DatabaseID
+	LEFT JOIN #rules p ON d.database_id = p.DatabaseID
+	LEFT JOIN #transmission e ON d.database_id = e.DatabaseID
+	ORDER BY IsSystemDB, d.[name];
+GO
 
 -- ----------------------------------------------------------------------------
 -- This proc gets called by a database trigger in various databases.
 -- Those triggers are fired by schema changes.
 -- This proc records the schema change event in a set of tables.
-create or alter proc [SchemaChange].[p_Save] 
+CREATE OR ALTER PROC [SchemaChange].[p_Save] 
 	@DatabaseName sysname,
 	@EventData xml
-as
-	set nocount on;
+AS
+	SET NOCOUNT ON;
 
-	declare
+	DECLARE
 		@TriggerEventTypeName nvarchar(64),
 		@PostTime datetime2(2),
 		@LoginName sysname,
@@ -194,7 +194,7 @@ as
 		@CommandText nvarchar(MAX);
 
 	-- Use the node function to parse the event XML.
-	select
+	SELECT
 		@TriggerEventTypeName = c.value('EventType[1]', 'nvarchar(64)'),
 		@PostTime = c.value('PostTime[1]', 'datetime2(2)'),
 		@LoginName = c.value('LoginName[1]', 'sysname'),
@@ -203,25 +203,25 @@ as
 		@ObjectName = c.value('ObjectName[1]', 'sysname'),
 		@AlterTableActionList = c.query('AlterTableActionList/*'),
 		@CommandText = c.value('(TSQLCommand/CommandText)[1]', 'nvarchar(MAX)')
-	from @EventData.nodes('EVENT_INSTANCE') t(c);
+	FROM @EventData.nodes('EVENT_INSTANCE') t(c);
 
-	set @ObjectName = CONCAT(@SchemaName + '.', @ObjectName);
+	SET @ObjectName = CONCAT(@SchemaName + '.', @ObjectName);
 
 	-- Normalize the data into 3 tables.
-	insert [SchemaChange].[User] (LoginName, UserName)
-	select @LoginName, @UserName
-	except
-	select LoginName, UserName 
-	from [SchemaChange].[User] WITH (HOLDLOCK, UPDLOCK); 
+	INSERT [SchemaChange].[USER] (LoginName, UserName)
+	SELECT @LoginName, @UserName
+	EXCEPT
+	SELECT LoginName, UserName 
+	FROM [SchemaChange].[USER] WITH (HOLDLOCK, UPDLOCK); 
 	-- HOLDLOCK and UPDLOCK prevent deadlocks when using INSERT EXCEPT.
 
-	insert [SchemaChange].[Object] (ServerName, DatabaseName, ObjectName)
-	select @@SERVERNAME, @DatabaseName, @ObjectName
-	except
-	select ServerName, DatabaseName, ObjectName
-	from [SchemaChange].[Object] WITH (HOLDLOCK, UPDLOCK);
+	INSERT [SchemaChange].[Object] (ServerName, DatabaseName, ObjectName)
+	SELECT @@SERVERNAME, @DatabaseName, @ObjectName
+	EXCEPT
+	SELECT ServerName, DatabaseName, ObjectName
+	FROM [SchemaChange].[Object] WITH (HOLDLOCK, UPDLOCK);
 
-	insert [SchemaChange].[Event] (
+	INSERT [SchemaChange].[Event] (
 		TriggerEventType,
 		PostTime,
 		UserID,
@@ -229,24 +229,24 @@ as
 		AlterTableActionList,
 		CommandText
 	)
-	select
-		t.[type] as TriggerEventType,
+	SELECT
+		t.[type] AS TriggerEventType,
 		@PostTime,
 		u.UserID,
 		o.ObjectID,
 		@AlterTableActionList,
 		@CommandText
-	from sys.trigger_event_types t
-	cross join [SchemaChange].[User] u
-	cross join [SchemaChange].[Object] o
-	where t.[type_name] = @TriggerEventTypeName
-		and u.LoginName = @LoginName 
-		and u.UserName = @UserName
-		and o.ServerName = @@SERVERNAME
-		and o.DatabaseName = @DatabaseName
-		and o.ObjectName = @ObjectName;
+	FROM sys.trigger_event_types t
+	CROSS JOIN [SchemaChange].[USER] u
+	CROSS JOIN [SchemaChange].[Object] o
+	WHERE t.[TYPE_NAME] = @TriggerEventTypeName
+		AND u.LoginName = @LoginName 
+		AND u.UserName = @UserName
+		AND o.ServerName = @@SERVERNAME
+		AND o.DatabaseName = @DatabaseName
+		AND o.ObjectName = @ObjectName;
 
-	return SCOPE_IDENTITY();
+	RETURN SCOPE_IDENTITY();
 go
 
 -- re-enable the trigger now that this script is complete.
@@ -254,4 +254,12 @@ if exists (select * from sys.triggers where name = 't_SchemaChange' and parent_c
 	enable trigger [t_SchemaChange] on database;
 go
 
+select name as ObjectName, 
+	type_desc, 
+	modify_date,
+	round(DATEDIFF(SECOND, modify_date, SYSDATETIME()) / 60e0, 1) as Mins
+from sys.objects
+where OBJECT_SCHEMA_NAME(object_id) = 'SchemaChange'
+	and parent_object_id = 0
+order by type_desc, name;
 
